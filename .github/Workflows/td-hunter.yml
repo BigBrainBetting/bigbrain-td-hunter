@@ -1,0 +1,50 @@
+
+name: BigBrain TD Hunter
+
+on:
+  schedule:
+    - cron: "0 14 * * 2"
+    - cron: "0 14 * * 5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-td-board:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Get repository
+        uses: actions/checkout@v4
+
+      - name: Fetch NFL anytime TD board
+        env:
+          PRIZEPICKS_API_KEY: ${{ secrets.PRIZEPICKS_API_KEY }}
+        run: |
+          mkdir -p data
+
+          curl --fail-with-body --silent --show-error \
+            --get "https://prizepicksapi.com/api/v1/projections" \
+            --data-urlencode "league=NFL" \
+            --data-urlencode "stat=Anytime TDs" \
+            --data-urlencode "view=compact" \
+            --data-urlencode "limit=1000" \
+            -H "Authorization: Bearer $PRIZEPICKS_API_KEY" \
+            -H "X-User-Request: Refresh BigBrain NFL anytime touchdown board" \
+            -o data/td-board.json
+
+          python -m json.tool data/td-board.json > /dev/null
+
+      - name: Save updated board
+        run: |
+          git config user.name "BigBrain TD Hunter"
+          git config user.email "actions@github.com"
+          git add data/td-board.json
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Update NFL anytime TD board"
+            git push
+          else
+            echo "No changes to save."
+          fi
