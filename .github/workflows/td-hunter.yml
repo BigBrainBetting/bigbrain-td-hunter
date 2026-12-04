@@ -1,0 +1,98 @@
+
+name: BigBrain TD Hunter
+
+on:
+  schedule:
+    - cron: "0 14 * * 2"
+    - cron: "0 14 * * 5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: td-hunter
+  cancel-in-progress: false
+
+jobs:
+  update-td-board:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch NFL PrizePicks board
+        env:
+          PRIZEPICKS_API_KEY: ${{ secrets.PRIZEPICKS_API_KEY }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p data
+
+          all_data='[]'
+          cursor=''
+          source_meta='{}'
+
+          while true; do
+            args=(
+              --get
+              "https://prizepicksapi.com/api/v1/projections"
+              --data-urlencode "league=NFL"
+              --data-urlencode "view=compact"
+              --data-urlencode "limit=1000"
+            )
+
+            if [ -n "$cursor" ]; then
+              args+=(--data-urlencode "cursor=$cursor")
+            fi
+
+            response=$(curl --fail-with-body --silent --show-error \
+              "${args[@]}" \
+              -H "Authorization: Bearer $PRIZEPICKS_API_KEY" \
+              -H "X-User-Request: Automated BigBrain NFL TD board update")
+
+            page_data=$(jq -c '.data // []' <<< "$response")
+
+            all_data=$(jq -cn \
+              --argjson a "$all_data" \
+              --argjson b "$page_data" '$a + $b')
+
+            if [ "$source_meta" = '{}' ]; then
+              source_meta=$(jq -c '.meta // {}' <<< "$response")
+            fi
+
+            cursor=$(jq -r '.meta.next_cursor // empty' <<< "$response")
+
+            if [ -z "$cursor" ]; then
+              break
+            fi
+          done
+
+          jq -n \
+            --arg fetched_at "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" \
+            --argjson meta "$source_meta" \
+            --argjson projections "$all_data" \
+            '{
+              fetched_at: $fetched_at,
+              source: "prizepicksapi.com",
+              league: "NFL",
+              meta: $meta,
+              projections: $projections
+            }' > data/td-board.json
+
+          echo "Downloaded $(jq '.projections | length' data/td-board.json) NFL projections."
+
+      - name: Save updated board
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add data/td-board.json
+
+          if git diff --cached --quiet; then
+            echo "No changes to save."
+          else
+            git commit -m "Update NFL touchdown research board"
+            git push
+          fi
